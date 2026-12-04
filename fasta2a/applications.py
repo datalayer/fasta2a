@@ -6,8 +6,9 @@ import re
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from pydantic import TypeAdapter, ValidationError
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.requests import Request
@@ -33,7 +34,12 @@ from .schema import (
     AgentExtension,
     AgentInterface,
     AgentProvider,
+    InvalidParamsError,
     InvalidRequestError,
+    JSONParseError,
+    JSONRPCError,
+    JSONRPCResponse,
+    MethodNotFoundError,
     SecurityRequirement,
     SecurityScheme,
     SendMessageResponse,
@@ -177,17 +183,12 @@ class FastA2A(Starlette):
         3. The server will send a "working" on the first chunk on `tasks/pushNotification/get`.
         """
         data = await request.body()
-        # A request with an A2A 1.0 method name is read as the method it names,
-        # and answered with 1.0's enums (see `jsonrpc_v1`).
-        try:
-            v1_request = from_v1_request(json.loads(data))
-        except ValueError:
-            v1_request = None
-        if v1_request is not None:
-            data = json.dumps(v1_request).encode()
-        a2a_request = a2a_request_ta.validate_json(data)
+        parsed = _parse_jsonrpc_request(data)
+        if isinstance(parsed, Response):
+            return parsed
+        a2a_request, is_v1 = parsed
         response = await self._answer(request, a2a_request)
-        if v1_request is None:
+        if not is_v1:
             return response
         if isinstance(response, StreamingResponse):
             return StreamingResponse(
@@ -300,3 +301,66 @@ def _media_types(name: str, modes: Sequence[str] | None) -> list[str]:
 
 # ASCII only: with Unicode case folding, `[a-z]` under IGNORECASE also matches `ı` and `K`.
 _MEDIA_TYPE = re.compile(r'[a-z0-9][a-z0-9!#$&^_.+-]*/[a-z0-9][a-z0-9!#$&^_.+-]*', re.IGNORECASE | re.ASCII)
+
+_KNOWN_METHODS = frozenset(
+    {
+        'message/send',
+        'message/stream',
+        'tasks/get',
+        'tasks/cancel',
+        'tasks/resubscribe',
+        'tasks/list',
+        'tasks/pushNotification/set',
+        'tasks/pushNotification/get',
+        'tasks/pushNotificationConfig/list',
+        'tasks/pushNotificationConfig/delete',
+    }
+)
+_error_response_ta: TypeAdapter[JSONRPCResponse[Any, JSONRPCError[Any, Any]]] = TypeAdapter(
+    JSONRPCResponse[Any, JSONRPCError[Any, Any]]
+)
+
+
+def _is_valid_id(value: Any) -> bool:
+    return value is None or isinstance(value, str) or (isinstance(value, int) and not isinstance(value, bool))
+
+
+def _jsonrpc_error(request_id: int | str | None, error: JSONRPCError[Any, Any]) -> Response:
+    payload: JSONRPCResponse[Any, JSONRPCError[Any, Any]] = {'jsonrpc': '2.0', 'id': request_id, 'error': error}
+    return Response(content=_error_response_ta.dump_json(payload, by_alias=True), media_type='application/json')
+
+
+def _parse_jsonrpc_request(data: bytes) -> tuple[A2ARequest, bool] | Response:
+    """Parse and validate a JSON-RPC 2.0 request, returning a JSON-RPC error response when invalid."""
+    try:
+        raw_payload: Any = json.loads(data)
+    except ValueError:
+        return _jsonrpc_error(None, JSONParseError(code=-32700, message='Invalid JSON payload'))
+    if not isinstance(raw_payload, dict):
+        return _jsonrpc_error(None, InvalidRequestError(code=-32600, message='Request payload validation error'))
+
+    envelope = cast(dict[str, Any], raw_payload)
+    has_valid_id = 'id' in envelope and _is_valid_id(envelope['id'])
+    request_id: int | str | None = envelope['id'] if has_valid_id else None
+    if envelope.get('jsonrpc') != '2.0' or not has_valid_id or not isinstance(envelope.get('method'), str):
+        return _jsonrpc_error(request_id, InvalidRequestError(code=-32600, message='Request payload validation error'))
+
+    # A request with an A2A 1.0 method name is read as the method it names,
+    # and answered with 1.0's enums (see `jsonrpc_v1`).
+    v1_request = from_v1_request(envelope)
+    target_method = v1_request['method'] if v1_request is not None else envelope['method']
+    if target_method not in _KNOWN_METHODS:
+        return _jsonrpc_error(request_id, MethodNotFoundError(code=-32601, message='Method not found'))
+    if v1_request is not None:
+        data = json.dumps(v1_request).encode()
+    try:
+        return a2a_request_ta.validate_json(data), v1_request is not None
+    except ValidationError as exc:
+        return _jsonrpc_error(
+            request_id,
+            InvalidParamsError(
+                code=-32602,
+                message='Invalid parameters',
+                data=json.loads(exc.json(include_url=False)),
+            ),
+        )
