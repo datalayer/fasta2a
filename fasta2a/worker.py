@@ -1,5 +1,6 @@
 from __future__ import annotations as _annotations
 
+import logging
 from abc import ABC, abstractmethod
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -17,6 +18,7 @@ if TYPE_CHECKING:
     from .broker import Broker, TaskOperation
     from .schema import Artifact, Message, TaskIdParams, TaskSendParams, TaskState
 
+logger = logging.getLogger(__name__)
 tracer = get_tracer(__name__)
 
 
@@ -63,6 +65,7 @@ class Worker(ABC, Generic[ContextT]):
                     else:
                         assert_never(task_operation)
         except Exception:
+            logger.exception('Unhandled exception during %s task %s', task_operation['operation'], task_id)
             task = await self.storage.update_task(task_id, state='failed')
             await self._end_stream(task_id, task['context_id'], 'failed')
         else:
