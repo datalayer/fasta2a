@@ -116,7 +116,10 @@ def from_v1_request(request: Any) -> dict[str, Any] | None:
     method = envelope.get('method')
     if not isinstance(method, str) or method not in V1_METHODS:
         return None
-    params = _object(_enums_from_v1(dict(_object(envelope.get('params') or {}))))
+    raw_params = envelope.get('params')
+    if raw_params is not None and not isinstance(raw_params, dict):
+        return {**envelope, 'method': V1_METHODS[method]}
+    params = _object(_enums_from_v1(dict(_object(raw_params or {}))))
     params.pop('tenant', None)
     # ListTasks filters by `status`, a TaskState rather than a task's status object.
     if method == 'ListTasks' and isinstance(params.get('status'), str):

@@ -98,3 +98,70 @@ class TestDocsEndpoint:
     async def test_docs_endpoint_invalid_url(self):
         with pytest.raises(AssertionError, match='must start with'):
             _ = FastA2A(storage=InMemoryStorage(), broker=InMemoryBroker(), docs_url='http://invalid-url.local')
+
+
+class TestJsonRpcErrors:
+    async def test_invalid_json_returns_parse_error(self):
+        app = FastA2A(storage=InMemoryStorage(), broker=InMemoryBroker())
+        async with create_test_client(app) as client:
+            response = await client.post('/', content=b'{not-valid-json', headers={'Content-Type': 'application/json'})
+        assert response.status_code == 200
+        assert response.json() == {
+            'jsonrpc': '2.0',
+            'id': None,
+            'error': {'code': -32700, 'message': 'Invalid JSON payload'},
+        }
+
+    @pytest.mark.parametrize(
+        ('payload', 'expected_id'),
+        [
+            (['not', 'an', 'object'], None),
+            ({'id': 1, 'method': 'tasks/get', 'params': {'id': 't-1'}}, 1),
+            ({'jsonrpc': '2.0', 'method': 'tasks/get', 'params': {'id': 't-1'}}, None),
+            ({'jsonrpc': '2.0', 'id': True, 'method': 'tasks/get', 'params': {'id': 't-1'}}, None),
+            ({'jsonrpc': '2.0', 'id': 'req-1', 'method': 123}, 'req-1'),
+        ],
+    )
+    async def test_malformed_envelope_returns_invalid_request(self, payload: object, expected_id: int | str | None):
+        app = FastA2A(storage=InMemoryStorage(), broker=InMemoryBroker())
+        async with create_test_client(app) as client:
+            response = await client.post('/', json=payload)
+        assert response.status_code == 200
+        assert response.json() == {
+            'jsonrpc': '2.0',
+            'id': expected_id,
+            'error': {'code': -32600, 'message': 'Request payload validation error'},
+        }
+
+    async def test_unknown_method_returns_method_not_found(self):
+        app = FastA2A(storage=InMemoryStorage(), broker=InMemoryBroker())
+        async with create_test_client(app) as client:
+            response = await client.post('/', json={'jsonrpc': '2.0', 'id': 'req-2', 'method': 'unknown/method'})
+        assert response.status_code == 200
+        assert response.json() == {
+            'jsonrpc': '2.0',
+            'id': 'req-2',
+            'error': {'code': -32601, 'message': 'Method not found'},
+        }
+
+    @pytest.mark.parametrize(
+        'payload',
+        [
+            {'jsonrpc': '2.0', 'id': 7, 'method': 'tasks/get', 'params': {}},
+            {'jsonrpc': '2.0', 'id': 7, 'method': 'SendMessage', 'params': {}},
+            {'jsonrpc': '2.0', 'id': 7, 'method': 'SendMessage', 'params': 42},
+            {'jsonrpc': '2.0', 'id': 7, 'method': 'SendMessage', 'params': ['not-an-object']},
+        ],
+    )
+    async def test_invalid_method_params_returns_invalid_params(self, payload: dict[str, object]):
+        app = FastA2A(storage=InMemoryStorage(), broker=InMemoryBroker())
+        async with create_test_client(app) as client:
+            response = await client.post('/', json=payload)
+        assert response.status_code == 200
+        body = response.json()
+        assert body['jsonrpc'] == '2.0'
+        assert body['id'] == 7
+        assert body['error']['code'] == -32602
+        assert body['error']['message'] == 'Invalid parameters'
+        assert isinstance(body['error']['data'], list)
+        assert len(body['error']['data']) >= 1
