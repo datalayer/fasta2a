@@ -74,10 +74,10 @@ docs = [
 ]
 
 [project.urls]
-Homepage = "https://pydantic.github.io/fasta2a"
-Source = "https://github.com/pydantic/fasta2a"
-Documentation = "https://pydantic.github.io/fasta2a"
-Changelog = "https://github.com/pydantic/fasta2a/releases"
+Homepage = "https://github.com/datalayer/fasta2a"
+Source = "https://github.com/datalayer/fasta2a"
+Documentation = "https://github.com/datalayer/fasta2a#readme"
+Changelog = "https://github.com/datalayer/fasta2a/releases"
 
 [tool.hatch.build.targets.wheel]
 packages = ["fasta2a"]
