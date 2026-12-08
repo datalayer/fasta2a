@@ -8,10 +8,11 @@ const html = fs.readFileSync(path.join(__dirname, '../fasta2a/static/docs.html')
 const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
     .replace('__FASTA2A_API_ROOT_JSON__', '""');
 
-function createPage() {
+function createPage(taskOverrides = {}) {
     const task = {
         id: 'task-1', contextId: 'context-1', status: { state: 'completed' },
         history: [{ role: 'agent', messageId: 'reply-1', parts: [{ text: 'hello' }] }],
+        ...taskOverrides,
     };
     const messages = [];
     const requests = [];
@@ -51,4 +52,38 @@ test('pollTaskStatus displays a flat text Part from the completed task', async (
     await vm.runInContext('currentTaskId = "task-1"; pollTaskStatus()', page);
     assert.deepEqual(messages, [{ text: 'hello', sender: 'agent', id: 'task-1' }]);
     assert.equal(vm.runInContext('currentTaskId', page), null);
+});
+
+test('pollTaskStatus skips empty OpenAI reasoning thinking parts and renders the answer', async () => {
+    const { page, messages } = createPage({
+        history: [
+            { role: 'user', messageId: 'user-1', parts: [{ text: '2 + 2?' }] },
+            {
+                role: 'agent',
+                messageId: 'reply-1',
+                parts: [
+                    { text: '', metadata: { type: 'thinking', thinking_id: 'rs_1', signature: null } },
+                    { text: '4' },
+                ],
+            },
+        ],
+    });
+    await vm.runInContext('currentTaskId = "task-1"; pollTaskStatus()', page);
+    assert.deepEqual(messages, [{ text: '4', sender: 'agent', id: 'task-1' }]);
+});
+
+test('pollTaskStatus skips non-empty thinking parts and falls back to task artifacts when needed', async () => {
+    const { page, messages } = createPage({
+        history: [
+            { role: 'user', messageId: 'user-1', parts: [{ text: 'explain' }] },
+            {
+                role: 'agent',
+                messageId: 'reply-thinking-only',
+                parts: [{ text: 'internal reasoning trace', metadata: { type: 'thinking' } }],
+            },
+        ],
+        artifacts: [{ artifactId: 'art-1', name: 'result', parts: [{ text: 'final artifact answer' }] }],
+    });
+    await vm.runInContext('currentTaskId = "task-1"; pollTaskStatus()', page);
+    assert.deepEqual(messages, [{ text: 'final artifact answer', sender: 'agent', id: 'task-1' }]);
 });

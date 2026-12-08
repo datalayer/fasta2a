@@ -662,6 +662,36 @@
             }
         }
 
+        function extractAgentResponseText(task) {
+            const textFromParts = (parts) => {
+                if (!Array.isArray(parts)) return '';
+                return parts
+                    .filter(part => typeof part?.text === 'string' && part.metadata?.type !== 'thinking' && part.text.length > 0)
+                    .map(part => part.text)
+                    .join('\n\n');
+            };
+
+            if (Array.isArray(task.history)) {
+                for (let i = task.history.length - 1; i >= 0; i--) {
+                    const msg = task.history[i];
+                    if (msg?.role === 'user') break;
+                    if (msg?.role === 'agent') {
+                        const text = textFromParts(msg.parts);
+                        if (text) return text;
+                    }
+                }
+            }
+
+            if (Array.isArray(task.artifacts)) {
+                for (let i = task.artifacts.length - 1; i >= 0; i--) {
+                    const text = textFromParts(task.artifacts[i]?.parts);
+                    if (text) return text;
+                }
+            }
+
+            return null;
+        }
+
         async function pollTaskStatus() {
             if (!currentTaskId) return;
 
@@ -692,15 +722,9 @@
                 const task = result.result;
 
                 if (task.status.state === 'completed') {
-                    // Extract the agent's response from the latest message in history
-                    if (task.history && task.history.length > 0) {
-                        const lastMessage = task.history[task.history.length - 1];
-                        if (lastMessage.role === 'agent' && lastMessage.parts && lastMessage.parts.length > 0) {
-                            const textPart = lastMessage.parts.find(part => part.text !== undefined);
-                            if (textPart) {
-                                addMessage(textPart.text, 'agent', task.id);
-                            }
-                        }
+                    const responseText = extractAgentResponseText(task);
+                    if (responseText !== null) {
+                        addMessage(responseText, 'agent', task.id);
                     }
                     currentTaskId = null;
                 } else if (task.status.state === 'failed') {
