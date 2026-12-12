@@ -76,8 +76,12 @@ class InMemoryStorage(Storage[ContextT]):
             return None
 
         task = self.tasks[task_id]
-        if history_length and 'history' in task:
-            task['history'] = task['history'][-history_length:]
+        if history_length is not None and 'history' in task:
+            # A copy: the limit is for this answer, the stored task keeps its whole history.
+            # Zero asks for no messages, and `[-0:]` would be all of them.
+            history = task['history'][-history_length:] if history_length > 0 else []
+            task = task.copy()
+            task['history'] = history
         return task
 
     async def submit_task(self, context_id: str, message: Message) -> Task:
