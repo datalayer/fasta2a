@@ -10,6 +10,7 @@ from starlette.applications import Starlette
 
 from fasta2a.applications import FastA2A
 from fasta2a.broker import InMemoryBroker
+from fasta2a.schema import Message, Part
 from fasta2a.storage import InMemoryStorage
 
 pytestmark = pytest.mark.anyio
@@ -165,3 +166,28 @@ class TestJsonRpcErrors:
         assert body['error']['message'] == 'Invalid parameters'
         assert isinstance(body['error']['data'], list)
         assert len(body['error']['data']) >= 1
+
+
+class TestGetTaskHistoryLength:
+    async def test_history_length_limits_the_answer_not_the_stored_task(self):
+        storage = InMemoryStorage()
+        app = FastA2A(storage=storage, broker=InMemoryBroker())
+        async with create_test_client(app) as client:
+            task = await storage.submit_task('ctx', Message(role='user', parts=[Part(text='hi')], message_id='m1'))
+            await storage.update_task(
+                task['id'],
+                'completed',
+                new_messages=[Message(role='agent', parts=[Part(text='hello')], message_id='m2')],
+            )
+
+            async def history(params: dict[str, object]) -> list[str]:
+                response = await client.post(
+                    '/', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tasks/get', 'params': {'id': task['id'], **params}}
+                )
+                return [message['messageId'] for message in response.json()['result'].get('history', [])]
+
+            assert await history({'historyLength': 1}) == ['m2']
+            assert await history({}) == ['m1', 'm2']
+            # Zero asks for no messages (A2A `GetTaskRequest.history_length`).
+            assert await history({'historyLength': 0}) == []
+            assert await history({}) == ['m1', 'm2']
