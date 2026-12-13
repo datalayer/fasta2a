@@ -115,6 +115,9 @@ class A2AClient:
         async with self.http_client.stream(
             'POST', '/', content=content, headers={'Content-Type': 'application/json'}
         ) as response:
+            if response.status_code >= 400:
+                await response.aread()
+                self._raise_for_status(response)
             async for line in response.aiter_lines():
                 if line.startswith('data: '):
                     data = line[6:]
