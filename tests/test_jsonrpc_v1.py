@@ -74,7 +74,7 @@ def test_a_1_0_request_is_read_as_the_method_it_names():
     assert request['method'] == 'message/stream'
     assert request['params']['message']['role'] == 'user'
     assert 'tenant' not in request['params']
-    assert request['params']['configuration'] == {'acceptedOutputModes': []}
+    assert request['params']['configuration'] == {}
     assert from_v1_request({'method': 'message/stream', 'params': {}}) is None
     assert from_v1_request(['not', 'a', 'request']) is None
 

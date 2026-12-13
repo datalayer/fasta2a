@@ -153,3 +153,13 @@ async def test_no_modes_named_leaves_them_unsaid(configuration: dict[str, Any] |
     async with client_for(app) as client:
         await client.post('/', json=request('message/send', configuration))
     assert worker.seen == [None]
+
+
+@pytest.mark.parametrize('method', ['message/send', 'SendMessage'])
+async def test_a_configuration_may_leave_out_the_modes(method: str):
+    """`acceptedOutputModes` is optional in A2A: a configuration that only says `blocking` is accepted."""
+    app, worker = build_app()
+    async with client_for(app) as client:
+        response = await client.post('/', json=request(method, {'blocking': False}))
+    assert 'error' not in response.json()
+    assert worker.seen == [None]
