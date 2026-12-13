@@ -107,8 +107,7 @@ def from_v1_request(request: Any) -> dict[str, Any] | None:
 
     The method is renamed and the enums of its params read as this library's. A
     1.0 request may name a tenant, which an agent served here does not have, and
-    its configuration may say `returnImmediately`, which this server does not read
-    and which needs `acceptedOutputModes` beside it.
+    its configuration may say `returnImmediately`, which this server does not read.
     """
     if not isinstance(request, dict):
         return None
@@ -126,9 +125,7 @@ def from_v1_request(request: Any) -> dict[str, Any] | None:
         params['status'] = _STATE_FROM_V1.get(params['status'], params['status'])
     configuration = params.get('configuration')
     if isinstance(configuration, dict):
-        settings = _object(configuration)
-        settings.setdefault('acceptedOutputModes', [])
-        settings.pop('returnImmediately', None)
+        _object(configuration).pop('returnImmediately', None)
     return {**envelope, 'method': V1_METHODS[method], 'params': params}
 
 

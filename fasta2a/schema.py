@@ -666,7 +666,7 @@ class ListTasksResult(TypedDict):
 class MessageSendConfiguration(TypedDict):
     """Configuration for the send message request."""
 
-    accepted_output_modes: list[str]
+    accepted_output_modes: NotRequired[list[str]]
     """Accepted output modalities by the client."""
 
     blocking: NotRequired[bool]
