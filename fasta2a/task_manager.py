@@ -145,7 +145,20 @@ class TaskManager:
         if metadata:
             broker_params['metadata'] = metadata
 
-        await self.broker.run_task(broker_params)
+        if config.get('blocking'):
+            async with self.broker.event_bus.subscribe(task['id']) as receive_stream:
+                await self.broker.run_task(broker_params)
+                async for event in receive_stream:
+                    status_update = event.get('status_update')
+                    if status_update is not None and status_update['status']['state'] in STREAM_ENDING_STATES:
+                        current = await self.storage.load_task(task['id'])
+                        if current is not None and current['status']['state'] in STREAM_ENDING_STATES:
+                            break
+            reloaded = await self.storage.load_task(task['id'], history_length)
+            if reloaded is not None:
+                task = reloaded
+        else:
+            await self.broker.run_task(broker_params)
         result = SendMessageResult(task=task)
         return SendMessageResponse(jsonrpc='2.0', id=request_id, result=result)
 
