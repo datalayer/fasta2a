@@ -349,3 +349,24 @@ class TestSendMessageBlocking:
             zero_stored = await storage.load_task(zero_task['id'])
             assert zero_stored is not None
             assert [m['message_id'] for m in zero_stored.get('history', [])] == ['m-user', 'm-agent']
+
+
+async def test_cancel_unknown_task_returns_task_not_found_without_queueing_cancel():
+    cancelled: list[str] = []
+
+    class RecordingBroker(InMemoryBroker):
+        async def cancel_task(self, params: TaskIdParams) -> None:
+            cancelled.append(params['id'])
+
+    app = FastA2A(storage=InMemoryStorage(), broker=RecordingBroker())
+    async with create_test_client(app) as client:
+        response = await client.post(
+            '/', json={'jsonrpc': '2.0', 'id': 1, 'method': 'tasks/cancel', 'params': {'id': 'missing'}}
+        )
+    assert response.status_code == 200
+    assert response.json() == {
+        'jsonrpc': '2.0',
+        'id': 1,
+        'error': {'code': -32001, 'message': 'Task not found'},
+    }
+    assert cancelled == []

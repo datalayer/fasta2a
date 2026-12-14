@@ -179,8 +179,11 @@ class TaskManager:
         return GetTaskResponse(jsonrpc='2.0', id=request['id'], result=task)
 
     async def cancel_task(self, request: CancelTaskRequest) -> CancelTaskResponse:
-        await self.broker.cancel_task(request['params'])
-        task = await self.storage.load_task(request['params']['id'])
+        task_id = request['params']['id']
+        task = await self.storage.load_task(task_id)
+        if task is not None:
+            await self.broker.cancel_task(request['params'])
+            task = await self.storage.load_task(task_id)
         if task is None:
             return CancelTaskResponse(
                 jsonrpc='2.0',
