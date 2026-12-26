@@ -55,6 +55,7 @@ from pydantic_ai import (
     ModelMessage,
     ModelRequest,
     ModelResponse,
+    SystemPromptPart,
     TextPart as PydanticAITextPart,
     ThinkingPart,
     ToolCallPart,
@@ -1000,3 +1001,161 @@ async def test_multiple_send_task_messages():
                     ],
                 }
             )
+
+
+def _system_prompts(messages: list[ModelMessage]) -> list[str]:
+    return [
+        part.content
+        for message in messages
+        if isinstance(message, ModelRequest)
+        for part in message.parts
+        if isinstance(part, SystemPromptPart)
+    ]
+
+
+async def test_system_prompt_propagated_across_turns():
+    """System prompts (static and dynamic) and instructions are sent without duplication across turns."""
+    received: list[tuple[list[ModelMessage], str | None]] = []
+
+    def track_messages(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        received.append((messages.copy(), info.instructions))
+        return ModelResponse(parts=[PydanticAITextPart(content='Bonjour')])
+
+    dynamic_state = 'first'
+    agent = Agent(
+        model=FunctionModel(track_messages),
+        system_prompt='Your name is Bob.',
+        instructions='Always respond in French.',
+    )
+
+    def dynamic_prompt() -> str:
+        return f'State: {dynamic_state}'
+
+    agent.system_prompt(dynamic=True)(dynamic_prompt)
+
+    storage: InMemoryStorage[list[ModelMessage]] = InMemoryStorage()
+    app: FastA2A = agent_to_a2a(agent, storage=storage)
+
+    async with LifespanManager(app):
+        transport = httpx.ASGITransport(app)
+        async with httpx.AsyncClient(transport=transport) as http_client:
+            a2a_client = A2AClient(http_client=http_client)
+
+            msg1 = Message(role='user', parts=[Part(text='Who are you?')], message_id=str(uuid.uuid4()))
+            resp1 = await a2a_client.send_message(message=msg1, configuration={'blocking': True})
+            task1 = task_from_response(resp1)
+            assert task1['status']['state'] == 'completed'
+            context_id = task1['context_id']
+
+            assert len(received) == 1
+            first_messages, first_instructions = received[0]
+            assert _system_prompts(first_messages) == ['Your name is Bob.', 'State: first']
+            assert first_instructions == 'Always respond in French.'
+            assert isinstance(first_messages[0], ModelRequest)
+            assert [type(p) for p in first_messages[0].parts] == [
+                SystemPromptPart,
+                SystemPromptPart,
+                UserPromptPart,
+            ]
+            # Context persists the system prompt; A2A task history does not leak it.
+            assert _system_prompts(storage.contexts[context_id]) == ['Your name is Bob.', 'State: first']
+            assert [m['role'] for m in task1.get('history', [])] == ['user', 'agent']
+
+            dynamic_state = 'second'
+            msg2 = Message(
+                role='user',
+                parts=[Part(text='Say hi again')],
+                context_id=context_id,
+                message_id=str(uuid.uuid4()),
+            )
+            resp2 = await a2a_client.send_message(message=msg2, configuration={'blocking': True})
+            task2 = task_from_response(resp2)
+            assert task2['status']['state'] == 'completed'
+
+            assert len(received) == 2
+            second_messages, second_instructions = received[1]
+            assert len(second_messages) == 3
+            assert _system_prompts(second_messages) == ['Your name is Bob.', 'State: second']
+            assert second_instructions == 'Always respond in French.'
+            assert _system_prompts(storage.contexts[context_id]) == ['Your name is Bob.', 'State: second']
+
+
+async def test_system_prompt_with_file_and_text_parts(image_content: BinaryContent):
+    """System prompt is prepended when a user message combines text and file parts."""
+    received: list[list[ModelMessage]] = []
+
+    def track_messages(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        received.append(messages.copy())
+        return ModelResponse(parts=[PydanticAITextPart(content='An image')])
+
+    agent = Agent(model=FunctionModel(track_messages), system_prompt='Your name is Bob.')
+    app: FastA2A = agent_to_a2a(agent)
+
+    async with LifespanManager(app):
+        transport = httpx.ASGITransport(app)
+        async with httpx.AsyncClient(transport=transport) as http_client:
+            a2a_client = A2AClient(http_client=http_client)
+
+            base64_image = base64.b64encode(image_content.data).decode('utf-8')
+            message = Message(
+                role='user',
+                parts=[
+                    Part(text='Describe this image'),
+                    Part(raw=base64_image, media_type=image_content.media_type),
+                ],
+                message_id=str(uuid.uuid4()),
+            )
+            response = await a2a_client.send_message(message=message, configuration={'blocking': True})
+            task = task_from_response(response)
+            assert task['status']['state'] == 'completed'
+
+    assert len(received) == 1
+    assert isinstance(received[0][0], ModelRequest)
+    parts = received[0][0].parts
+    assert [type(p) for p in parts] == [SystemPromptPart, UserPromptPart, UserPromptPart]
+    assert isinstance(parts[0], SystemPromptPart)
+    assert parts[0].content == 'Your name is Bob.'
+    assert isinstance(parts[1], UserPromptPart)
+    assert parts[1].content == 'Describe this image'
+    assert isinstance(parts[2], UserPromptPart)
+    assert parts[2].content == [image_content]
+
+
+async def test_system_prompt_reinjected_for_existing_context_without_system_prompt():
+    """A pre-existing stored context lacking a SystemPromptPart gets the agent's system prompt once."""
+    received: list[list[ModelMessage]] = []
+
+    def track_messages(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        received.append(messages.copy())
+        return ModelResponse(parts=[PydanticAITextPart(content='Bonjour')])
+
+    agent = Agent(model=FunctionModel(track_messages), system_prompt='Your name is Bob.')
+    storage: InMemoryStorage[list[ModelMessage]] = InMemoryStorage()
+    context_id = str(uuid.uuid4())
+    storage.contexts[context_id] = [
+        ModelRequest(parts=[UserPromptPart(content='Earlier message')]),
+        ModelResponse(parts=[PydanticAITextPart(content='Earlier reply')]),
+    ]
+    app: FastA2A = agent_to_a2a(agent, storage=storage)
+
+    async with LifespanManager(app):
+        transport = httpx.ASGITransport(app)
+        async with httpx.AsyncClient(transport=transport) as http_client:
+            a2a_client = A2AClient(http_client=http_client)
+
+            message = Message(
+                role='user',
+                parts=[Part(text='Follow-up')],
+                context_id=context_id,
+                message_id=str(uuid.uuid4()),
+            )
+            response = await a2a_client.send_message(message=message, configuration={'blocking': True})
+            task = task_from_response(response)
+            assert task['status']['state'] == 'completed'
+
+    assert len(received) == 1
+    assert len(received[0]) == 3
+    assert _system_prompts(received[0]) == ['Your name is Bob.']
+    assert isinstance(received[0][0], ModelRequest)
+    assert [type(p) for p in received[0][0].parts] == [SystemPromptPart, UserPromptPart]
+    assert _system_prompts(storage.contexts[context_id]) == ['Your name is Bob.']
