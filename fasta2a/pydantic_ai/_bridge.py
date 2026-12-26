@@ -33,6 +33,7 @@ try:
     )
     from pydantic_ai._run_context import AgentDepsT
     from pydantic_ai.agent import AbstractAgent, AgentRunResult
+    from pydantic_ai.capabilities import ReinjectSystemPrompt
     from pydantic_ai.messages import AgentStreamEvent
     from pydantic_ai.output import OutputDataT
 except ImportError as _e:
@@ -190,7 +191,14 @@ class AgentWorker(Worker[list[ModelMessage]], Generic[WorkerOutputT, AgentDepsT]
                 return await self._run_agent_streaming(task_id, context_id, artifact_id, message_history)
             except _CannotStream:
                 self._streaming = False
-        result = await self.agent.run(message_history=message_history)  # type: ignore
+        # Passing the turn via `message_history` (without `user_prompt`) makes pydantic-ai
+        # skip initial system-prompt injection; `ReinjectSystemPrompt(id=None)` ensures the
+        # agent's `system_prompt` is prepended when missing without conflicting with any
+        # reinjector configured on the agent itself.
+        result = await self.agent.run(
+            message_history=message_history,
+            capabilities=[ReinjectSystemPrompt(id=None)],
+        )  # type: ignore
         return result, False
 
     async def _run_agent_streaming(
@@ -202,7 +210,10 @@ class AgentWorker(Worker[list[ModelMessage]], Generic[WorkerOutputT, AgentDepsT]
         # stream in some releases, on its first read in others.
         progressed = False
         try:
-            async with self.agent.iter(message_history=message_history) as run:  # type: ignore
+            async with self.agent.iter(
+                message_history=message_history,
+                capabilities=[ReinjectSystemPrompt(id=None)],
+            ) as run:  # type: ignore
                 async for node in run:
                     if not Agent.is_model_request_node(node):
                         continue
