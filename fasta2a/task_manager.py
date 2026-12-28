@@ -96,7 +96,7 @@ from .schema import (
     UnsupportedOperationError,
     stream_message_response_ta,
 )
-from .storage import Storage
+from .storage import Storage, with_history_length
 
 
 @dataclass
@@ -159,6 +159,7 @@ class TaskManager:
                 task = reloaded
         else:
             await self.broker.run_task(broker_params)
+            task = with_history_length(task, history_length)
         result = SendMessageResult(task=task)
         return SendMessageResponse(jsonrpc='2.0', id=request_id, result=result)
 
@@ -217,6 +218,7 @@ class TaskManager:
             await self.broker.run_task(broker_params)
 
             # Send initial task state
+            task = with_history_length(task, history_length)
             initial_response = StreamMessageResponse(jsonrpc='2.0', id=request_id, result=StreamResponse(task=task))
             yield self._format_sse_event(initial_response)
 
