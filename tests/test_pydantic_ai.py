@@ -51,7 +51,11 @@ else:
 from pydantic import BaseModel
 from pydantic_ai import (
     Agent,
+    AudioUrl,
     BinaryContent,
+    DocumentUrl,
+    FileUrl,
+    ImageUrl,
     ModelMessage,
     ModelRequest,
     ModelResponse,
@@ -61,6 +65,7 @@ from pydantic_ai import (
     ToolCallPart,
     ToolReturnPart,
     UserPromptPart,
+    VideoUrl,
 )
 from pydantic_ai.models.function import AgentInfo, FunctionModel
 from pydantic_ai.usage import RequestUsage
@@ -351,6 +356,45 @@ async def test_file_message_with_file():
                     },
                 }
             )
+
+
+@pytest.mark.parametrize(
+    ('part', 'url_cls', 'media_type'),
+    [
+        # The declared media type decides, also when the URL has no extension or a misleading one.
+        (Part(url='https://example.com/files/42', media_type='image/png'), ImageUrl, 'image/png'),
+        (Part(url='https://example.com/files/42', media_type='application/pdf'), DocumentUrl, 'application/pdf'),
+        (Part(url='https://example.com/get.php?id=7', media_type='audio/mpeg'), AudioUrl, 'audio/mpeg'),
+        (Part(url='https://example.com/clip.txt', media_type='video/mp4'), VideoUrl, 'video/mp4'),
+        # Without one, the URL does.
+        (Part(url='https://example.com/cat.png'), ImageUrl, 'image/png'),
+        (Part(url='https://example.com/speech.mp3'), AudioUrl, 'audio/mpeg'),
+        (Part(url='https://example.com/clip.mp4'), VideoUrl, 'video/mp4'),
+        (Part(url='https://youtu.be/lCdaVNyHtjU'), VideoUrl, 'video/mp4'),
+        (Part(url='https://example.com/report.pdf'), DocumentUrl, 'application/pdf'),
+        (Part(url='https://example.com/notes.txt'), DocumentUrl, 'text/plain'),
+    ],
+)
+async def test_file_url_reaches_the_model_as_its_media_type(part: Part, url_cls: type[FileUrl], media_type: str):
+    files: list[FileUrl] = []
+
+    def read_files(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        for message in messages:
+            for request_part in message.parts:
+                if isinstance(request_part, UserPromptPart) and not isinstance(request_part.content, str):
+                    files.extend(item for item in request_part.content if isinstance(item, FileUrl))
+        return ModelResponse(parts=[PydanticAITextPart('seen')])
+
+    app = agent_to_a2a(Agent(model=FunctionModel(read_files)))
+
+    async with LifespanManager(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app)) as http_client:
+            a2a_client = A2AClient(http_client=http_client)
+            message = Message(role='user', parts=[part], message_id=str(uuid.uuid4()))
+            response = await a2a_client.send_message(message=message, configuration={'blocking': True})
+
+    assert task_from_response(response)['status']['state'] == 'completed'
+    assert [(type(file), file.url, file.media_type) for file in files] == [(url_cls, part.get('url'), media_type)]
 
 
 async def test_file_message_with_file_content(image_content: BinaryContent):
