@@ -142,8 +142,11 @@ class AgentWorker(Worker[list[ModelMessage]], Generic[WorkerOutputT, AgentDepsT]
         await self.storage.update_task(task_id, state='working')
         await self.publish_status(task_id, context_id, 'working')
 
-        message_history = await self.storage.load_context(context_id) or []
-        message_history.extend(self.build_message_history(task.get('history', [])))
+        # A new list: a storage may return the one it keeps, which only a completed task updates.
+        message_history = [
+            *(await self.storage.load_context(context_id) or []),
+            *self.build_message_history(task.get('history', [])),
+        ]
 
         # The answer streams as chunks of one artifact while the model writes it; the whole
         # artifact follows as the last chunk, under the same id.
