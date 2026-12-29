@@ -544,6 +544,42 @@ async def test_error_handling():
             assert task['result']['status']['state'] == 'failed'
 
 
+async def test_failed_task_leaves_the_context_as_it_was():
+    """The message of a task that failed is not in the history of the next one."""
+    prompts: list[list[Any]] = []
+
+    def fail_on_bad(messages: list[ModelMessage], info: AgentInfo) -> ModelResponse:
+        prompts.append(
+            [
+                part.content
+                for message in messages
+                for part in message.parts
+                if isinstance(part, (UserPromptPart, PydanticAITextPart))
+            ]
+        )
+        if prompts[-1][-1] == 'bad':
+            raise RuntimeError('the model is down')
+        return ModelResponse(parts=[PydanticAITextPart('ok')])
+
+    storage: InMemoryStorage[list[ModelMessage]] = InMemoryStorage()
+    app = agent_to_a2a(Agent(model=FunctionModel(fail_on_bad)), storage=storage)
+    context_id = str(uuid.uuid4())
+    states: list[str] = []
+
+    async with LifespanManager(app):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app)) as http_client:
+            a2a_client = A2AClient(http_client=http_client)
+            for text in ('first', 'bad', 'second'):
+                message = Message(
+                    role='user', parts=[Part(text=text)], context_id=context_id, message_id=str(uuid.uuid4())
+                )
+                response = await a2a_client.send_message(message=message, configuration={'blocking': True})
+                states.append(task_from_response(response)['status']['state'])
+
+    assert states == ['completed', 'failed', 'completed']
+    assert prompts == [['first'], ['first', 'ok', 'bad'], ['first', 'ok', 'second']]
+
+
 async def test_multiple_tasks_same_context():
     """Multiple tasks share the same context_id with accumulated history."""
 
