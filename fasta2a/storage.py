@@ -55,6 +55,17 @@ class Storage(ABC, Generic[ContextT]):
         """
 
 
+def with_history_length(task: Task, history_length: int | None) -> Task:
+    """Limit the history in a task response without modifying the stored task."""
+    if history_length is not None and 'history' in task:
+        # A copy: the limit is for this answer, the stored task keeps its whole history.
+        # Zero asks for no messages, and `[-0:]` would be all of them.
+        history = task['history'][-history_length:] if history_length > 0 else []
+        task = task.copy()
+        task['history'] = history
+    return task
+
+
 class InMemoryStorage(Storage[ContextT]):
     """A storage to retrieve and save tasks in memory."""
 
@@ -75,14 +86,7 @@ class InMemoryStorage(Storage[ContextT]):
         if task_id not in self.tasks:
             return None
 
-        task = self.tasks[task_id]
-        if history_length is not None and 'history' in task:
-            # A copy: the limit is for this answer, the stored task keeps its whole history.
-            # Zero asks for no messages, and `[-0:]` would be all of them.
-            history = task['history'][-history_length:] if history_length > 0 else []
-            task = task.copy()
-            task['history'] = history
-        return task
+        return with_history_length(self.tasks[task_id], history_length)
 
     async def submit_task(self, context_id: str, message: Message) -> Task:
         """Submit a task to storage."""

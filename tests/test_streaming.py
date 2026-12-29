@@ -228,3 +228,21 @@ async def test_a_task_waiting_on_the_client_ends_its_stream_and_resubscribe_retu
                 lines = [line async for line in response.aiter_lines() if line.startswith('data: ')]
     assert len(lines) == 1
     assert json.loads(lines[0][6:])['result']['task']['status']['state'] == 'input-required'
+
+
+@pytest.mark.parametrize('stream', [False, True])
+async def test_zero_history_length_on_the_initial_task(stream: bool):
+    async with create_streaming_app() as http_client:
+        client = A2AClient(agent='http://testclient', http_client=http_client)
+        message = Message(role='user', parts=[Part(text='Hello')], message_id='m-1')
+        if stream:
+            events = [event async for event in client.stream_message(message, configuration={'history_length': 0})]
+            response = events[0]
+        else:
+            response = await client.send_message(message, configuration={'history_length': 0})
+        assert 'result' in response and 'task' in response['result']
+        task = response['result']['task']
+        assert task.get('history') == []
+        stored = await client.get_task(task['id'])
+        assert 'result' in stored
+        assert [m['message_id'] for m in stored['result'].get('history', [])] == ['m-1']
