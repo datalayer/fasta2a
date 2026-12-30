@@ -23,7 +23,7 @@ jobs:
           enable-cache: true
 
       - name: Install dependencies
-        run: uv sync --frozen --extra pydantic-ai
+        run: uv sync --frozen --extra pydantic-ai --extra grpc
 
       - name: Run linters
         run: scripts/check
@@ -46,8 +46,9 @@ jobs:
       # the `fasta2a.pydantic_ai` bridge tests. Marker-gated to Python 3.10+, so
       # on 3.9 it resolves to nothing and the bridge tests skip themselves via
       # `pytest.importorskip('pydantic_ai')` in `tests/test_pydantic_ai.py`.
+      # The `[grpc]` extra is required for `tests/test_grpc.py` on Python 3.10+.
       - name: Install dependencies
-        run: uv sync --frozen --extra pydantic-ai
+        run: uv sync --frozen --extra pydantic-ai --extra grpc
 
       - name: Run tests
         run: scripts/test

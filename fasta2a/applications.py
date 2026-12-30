@@ -3,10 +3,10 @@ from __future__ import annotations as _annotations
 import html
 import json
 import re
-from collections.abc import AsyncIterator, Sequence
+from collections.abc import AsyncGenerator, AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 from pydantic import TypeAdapter, ValidationError
 from starlette.applications import Starlette
@@ -51,6 +51,9 @@ from .schema import (
 from .storage import Storage
 from .task_manager import TaskManager
 
+if TYPE_CHECKING:
+    from .grpc import GrpcServer
+
 
 class FastA2A(Starlette):
     """The main class for the FastA2A library."""
@@ -60,6 +63,7 @@ class FastA2A(Starlette):
         *,
         storage: Storage,
         broker: Broker,
+        grpc_server: GrpcServer | None = None,
         # Agent card
         name: str | None = None,
         url: str = 'http://localhost:8000',
@@ -110,6 +114,19 @@ class FastA2A(Starlette):
         self.default_output_modes = _media_types('default_output_modes', default_output_modes)
 
         self.task_manager = TaskManager(broker=broker, storage=storage)
+        self.grpc_server = grpc_server
+        if grpc_server is not None:
+            # Wrap the context manager Starlette made from the caller's lifespan.
+            app_lifespan = self.router.lifespan_context
+
+            @asynccontextmanager
+            async def with_grpc(app: FastA2A) -> AsyncGenerator[Any]:
+                async with app_lifespan(app) as state, grpc_server.run(app):
+                    # A new lifespan may have bound a different ephemeral port.
+                    app._agent_card_json_schema = None
+                    yield state
+
+            self.router.lifespan_context = with_grpc
 
         # Setup
         self._agent_card_json_schema: bytes | None = None
@@ -128,13 +145,16 @@ class FastA2A(Starlette):
 
     async def _agent_card_endpoint(self, request: Request) -> Response:
         if self._agent_card_json_schema is None:
+            interfaces = [AgentInterface(protocol_binding='JSONRPC', url=self.url, protocol_version='1.0')]
+            if self.grpc_server is not None:
+                interfaces.append(
+                    AgentInterface(protocol_binding='GRPC', url=self.grpc_server.url, protocol_version='1.0')
+                )
             agent_card = AgentCard(
                 name=self.name,
                 description=self.description or 'An AI agent exposed as an A2A agent.',
                 version=self.version,
-                supported_interfaces=[
-                    AgentInterface(protocol_binding='JSONRPC', url=self.url, protocol_version='1.0'),
-                ],
+                supported_interfaces=interfaces,
                 skills=self.skills,
                 default_input_modes=self.default_input_modes,
                 default_output_modes=self.default_output_modes,

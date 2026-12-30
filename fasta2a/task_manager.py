@@ -61,10 +61,10 @@ The flow:
 from __future__ import annotations as _annotations
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, Callable
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, TypeVar
 
 from .broker import Broker
 from .schema import (
@@ -97,6 +97,13 @@ from .schema import (
     stream_message_response_ta,
 )
 from .storage import Storage, with_history_length
+
+EventT = TypeVar('EventT')
+
+
+def _format_sse_event(response: StreamMessageResponse) -> bytes:
+    data = stream_message_response_ta.dump_json(response, by_alias=True)
+    return b'data: ' + data + b'\n\n'
 
 
 @dataclass
@@ -193,8 +200,10 @@ class TaskManager:
             )
         return CancelTaskResponse(jsonrpc='2.0', id=request['id'], result=task)
 
-    async def stream_message(self, request: StreamMessageRequest) -> AsyncIterator[bytes]:
-        """Stream a message response as SSE events."""
+    async def stream_message(
+        self, request: StreamMessageRequest, *, encode: Callable[[StreamMessageResponse], EventT] = _format_sse_event
+    ) -> AsyncGenerator[EventT, None]:
+        """Stream a message response, encoded as SSE by default."""
         request_id = request['id']
         message = request['params']['message']
         context_id = message.get('context_id', str(uuid.uuid4()))
@@ -220,13 +229,15 @@ class TaskManager:
             # Send initial task state
             task = with_history_length(task, history_length)
             initial_response = StreamMessageResponse(jsonrpc='2.0', id=request_id, result=StreamResponse(task=task))
-            yield self._format_sse_event(initial_response)
+            yield encode(initial_response)
 
             async for event in receive_stream:
                 response = StreamMessageResponse(jsonrpc='2.0', id=request_id, result=event)
-                yield self._format_sse_event(response)
+                yield encode(response)
 
-    async def resubscribe_task(self, request: ResubscribeTaskRequest) -> AsyncIterator[bytes]:
+    async def resubscribe_task(
+        self, request: ResubscribeTaskRequest, *, encode: Callable[[StreamMessageResponse], EventT] = _format_sse_event
+    ) -> AsyncGenerator[EventT, None]:
         """Resubscribe to an existing task's event stream."""
         request_id = request['id']
         task_id = request['params']['id']
@@ -238,27 +249,21 @@ class TaskManager:
                 id=request_id,
                 error=TaskNotFoundError(code=-32001, message='Task not found'),
             )
-            yield self._format_sse_event(error_response)
+            yield encode(error_response)
             return
 
         # Send current task state
         initial_response = StreamMessageResponse(jsonrpc='2.0', id=request_id, result=StreamResponse(task=task))
-        yield self._format_sse_event(initial_response)
-
-        # A task at one of these states has ended its stream: nothing more to wait for.
         if task['status']['state'] in STREAM_ENDING_STATES:
+            yield encode(initial_response)
             return
 
+        # Subscribe before yielding so updates aren't lost while the client reads the snapshot.
         async with self.broker.event_bus.subscribe(task_id) as receive_stream:
+            yield encode(initial_response)
             async for event in receive_stream:
                 response = StreamMessageResponse(jsonrpc='2.0', id=request_id, result=event)
-                yield self._format_sse_event(response)
-
-    @staticmethod
-    def _format_sse_event(response: StreamMessageResponse) -> bytes:
-        """Format a StreamMessageResponse as an SSE event."""
-        data = stream_message_response_ta.dump_json(response, by_alias=True)
-        return b'data: ' + data + b'\n\n'
+                yield encode(response)
 
     async def set_task_push_notification(
         self, request: SetTaskPushNotificationRequest

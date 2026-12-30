@@ -19,7 +19,7 @@ The library is designed to be used with any agentic framework, and is not exclus
 pip install fasta2a  # or `uv add fasta2a`
 ```
 
-The only dependencies are:
+The core dependencies are:
 
 - [starlette](https://www.starlette.io): to expose the A2A server as an [ASGI application](https://asgi.readthedocs.io/en/latest/)
 - [pydantic](https://pydantic.dev): to validate the request/response messages
@@ -142,6 +142,28 @@ closed — `failed` when the run raised — so a worker that only writes storage
 
 The Pydantic AI bridge publishes `working` when it starts, the model's text as chunks of the
 answer's artifact while it is written, and the whole artifact as the last chunk.
+
+## Serving over gRPC
+
+On Python 3.10+, run `pip install 'fasta2a[grpc]'` and pass a `GrpcServer` to the
+app from the [usage example](#usage):
+
+```python
+from fasta2a.grpc import GrpcServer
+
+app = FastA2A(
+    storage=storage,
+    broker=broker,
+    lifespan=lifespan,
+    grpc_server=GrpcServer('127.0.0.1:50051'),
+)
+```
+
+With Pydantic AI, install `fasta2a[grpc,pydantic-ai]` and pass the same `grpc_server=` to
+`agent_to_a2a`.
+
+The listener uses plaintext by default. **Starlette middleware does not protect gRPC calls.**
+Pass `credentials=grpc.ssl_server_credentials(...)` for TLS and `interceptors=` for authentication.
 
 ## Extensions
 
