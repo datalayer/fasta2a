@@ -6,7 +6,7 @@ from collections.abc import AsyncGenerator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from functools import partial
-from typing import Any, Generic, TypeVar
+from typing import TYPE_CHECKING, Any, Generic, TypeVar
 
 from pydantic import TypeAdapter
 
@@ -61,6 +61,9 @@ from fasta2a.schema import (
 from fasta2a.storage import InMemoryStorage, Storage
 from fasta2a.worker import Worker
 
+if TYPE_CHECKING:
+    from fasta2a.grpc import GrpcServer
+
 WorkerOutputT = TypeVar('WorkerOutputT')
 
 
@@ -79,6 +82,7 @@ def agent_to_a2a(
     *,
     storage: Storage | None = None,
     broker: Broker | None = None,
+    grpc_server: GrpcServer | None = None,
     name: str | None = None,
     url: str = 'http://localhost:8000',
     version: str = '1.0.0',
@@ -102,6 +106,7 @@ def agent_to_a2a(
     return FastA2A(
         storage=storage,
         broker=broker,
+        grpc_server=grpc_server,
         name=name or agent.name,
         url=url,
         version=version,

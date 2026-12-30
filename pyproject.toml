@@ -51,6 +51,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+grpc = ["a2a-sdk[grpc]>=1.4.1,<2; python_version >= '3.10'"]
 logfire = ["logfire>=2.3"]
 pydantic-ai = ["pydantic-ai-slim>=2.40.0; python_version >= '3.10'"]
 
