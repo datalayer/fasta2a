@@ -289,17 +289,7 @@ class AgentWorker(Worker[list[ModelMessage]], Generic[WorkerOutputT, AgentDepsT]
                 content = BinaryContent(data=data, media_type=mime_type)
                 model_parts.append(UserPromptPart(content=[content]))
             elif 'url' in part:
-                url = part['url']
-                for url_cls in (DocumentUrl, AudioUrl, ImageUrl, VideoUrl):
-                    content = url_cls(url=url)
-                    try:
-                        content.media_type
-                    except ValueError:
-                        continue
-                    else:
-                        break
-                else:
-                    raise ValueError(f'Unsupported file type: {url}')
+                content = _file_url(part['url'], part.get('media_type'))
                 model_parts.append(UserPromptPart(content=[content]))
             elif 'data' in part:
                 raise NotImplementedError('Data parts are not supported yet.')
@@ -335,6 +325,26 @@ class AgentWorker(Worker[list[ModelMessage]], Generic[WorkerOutputT, AgentDepsT]
             elif isinstance(part, ToolCallPart):
                 pass
         return a2a_parts
+
+
+def _file_url(url: str, media_type: str | None) -> AudioUrl | DocumentUrl | ImageUrl | VideoUrl:
+    """The file at `url`, as the class pydantic-ai has for its media type.
+
+    The media type is the one the part declares. Without one it is read from the URL, which
+    needs an extension, or a site that only has videos.
+    """
+    if media_type is None:
+        for url_cls in (DocumentUrl, AudioUrl, ImageUrl, VideoUrl):
+            try:
+                media_type = url_cls(url=url).media_type
+            except ValueError:
+                continue
+            break
+        else:
+            raise ValueError(f'Unsupported file type: {url}')
+    main_type = media_type.partition('/')[0].lower()
+    file_url_cls = {'audio': AudioUrl, 'image': ImageUrl, 'video': VideoUrl}.get(main_type, DocumentUrl)
+    return file_url_cls(url=url, media_type=media_type)
 
 
 def _text_delta(event: AgentStreamEvent) -> str | None:
